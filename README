@@ -1,48 +1,307 @@
-xv6 is a re-implementation of Dennis Ritchie's and Ken Thompson's Unix
-Version 6 (v6).  xv6 loosely follows the structure and style of v6,
-but is implemented for a modern RISC-V multiprocessor using ANSI C.
+# xv6 Lottery Scheduler
 
-ACKNOWLEDGMENTS
+A Lottery Scheduling implementation for the xv6 RISC-V operating system that replaces the default round-robin scheduling mechanism with a ticket-based probabilistic approach.
 
-xv6 is inspired by John Lions's Commentary on UNIX 6th Edition (Peer
-to Peer Communications; ISBN: 1-57398-013-7; 1st edition (June 14,
-2000)).  See also https://pdos.csail.mit.edu/6.1810/, which provides
-pointers to on-line resources for v6.
+In this implementation, every runnable process is assigned a certain number of tickets. The scheduler uses these tickets to determine which process receives CPU time. A process with more tickets has a greater chance of being selected.
 
-The following people have made contributions: Russ Cox (context switching,
-locking), Cliff Frey (MP), Xiao Yu (MP), Nickolai Zeldovich, and Austin
-Clements.
+## Project Overview
 
-We are also grateful for the bug reports and patches contributed by
-Abhinavpatel00, Takahiro Aoyagi, Marcelo Arroyo, Hirbod Behnam, Silas
-Boyd-Wickizer, Anton Burtsev, carlclone, Ian Chen, clivezeng, Dan
-Cross, Cody Cutler, Mike CAT, Tej Chajed, Asami Doi,Wenyang Duan,
-echtwerner, eyalz800, Nelson Elhage, Saar Ettinger, Alice Ferrazzi,
-Nathaniel Filardo, flespark, Peter Froehlich, Yakir Goaron, Shivam
-Handa, Matt Harvey, Bryan Henry, jaichenhengjie, Jim Huang, Matúš
-Jókay, John Jolly, Alexander Kapshuk, Anders Kaseorg, kehao95,
-Wolfgang Keller, Jungwoo Kim, Jonathan Kimmitt, Eddie Kohler, Vadim
-Kolontsov, Austin Liew, Bruce Lowekamp, l0stman, Pavan Maddamsetti,
-Imbar Marinescu, Yandong Mao, Matan Shabtay, Hitoshi Mitake, Carmi
-Merimovich, mes900903, Mark Morrissey, mtasm, Joel Nider, Hayato Ohhashi,
-OptimisticSide, papparapa, phosphagos, Harry Porter, Greg Price, Zheng
-qhuo, Quancheng, RayAndrew, Jude Rich, segfault, Ayan Shafqat, Eldar
-Sehayek, Yongming Shen, Fumiya Shigemitsu, snoire, Taojie, Cam Tenny,
-tyfkda, Warren Toomey, Stephen Tu, Alissa Tung, Rafael Ubal, unicornx,
-Amane Uehara, Pablo Ventura, Luc Videau, Xi Wang, WaheedHafez, Keiichi
-Watanabe, Lucas Wolf, Nicolas Wolovick, wxdao, Grant Wu, x653, Andy
-Zhang, Jindong Zhang, Icenowy Zheng, ZhUyU1997, and Zou Chang Wei.
+Lottery Scheduling is a proportional-share CPU scheduling technique where CPU time is distributed among processes according to their assigned tickets.
 
-ERROR REPORTS
+Whenever the scheduler makes a decision, it performs the following operations:
 
-Please send errors and suggestions to Frans Kaashoek and Robert Morris
-(kaashoek,rtm@mit.edu).  The main purpose of xv6 is as a teaching
-operating system for MIT's 6.1810, so we are more interested in
-simplifications and clarifications than new features.
+1. Counts the total tickets held by all processes in the `RUNNABLE` state.
+2. Generates a random winning ticket.
+3. Searches for the process that owns the selected ticket.
+4. Changes the selected process's state to `RUNNING`.
+5. Updates its scheduling round counter.
+6. Performs a context switch to execute the selected process.
 
-BUILDING AND RUNNING XV6
+For instance, if three processes have 10, 5, and 2 tickets respectively, their scheduling frequency should approximately follow a 10:5:2 ratio over a sufficiently large number of scheduling decisions.
 
-You will need a RISC-V "newlib" tool chain from
-https://github.com/riscv/riscv-gnu-toolchain, and qemu compiled for
-riscv64-softmmu.  Once they are installed, and in your shell
-search path, you can run "make qemu".
+## Features
+
+- Probabilistic CPU scheduling based on ticket allocation.
+- Initial ticket assignment for newly created processes.
+- Automatic ticket inheritance when a process calls `fork()`.
+- Scheduling round tracking for individual processes.
+- Implementation of a custom `settickets()` system call.
+- Random ticket selection using the provided pseudo-random number generator.
+- Enhanced `procdump()` output to display ticket counts and scheduling statistics.
+- A separate user-space program named `test_scheduler` for testing.
+- Single-CPU execution to simplify scheduling observations.
+
+## Implementation Details
+
+### 1. Process Structure
+
+Two additional variables were introduced into the `struct proc` definition:
+
+```c
+int tickets;
+int rounds;
+```
+
+- `tickets`: Represents the number of lottery tickets assigned to a process.
+- `rounds`: Records how many times the scheduler has selected that process.
+
+Each newly allocated process receives the following initial values:
+
+```c
+tickets = 10;
+rounds = 0;
+```
+
+### 2. Inheriting Tickets Through fork()
+
+When a process creates a child using `fork()`, the child receives the same ticket allocation as its parent. However, its scheduling history is initialized independently.
+
+```c
+np->tickets = p->tickets;
+np->rounds = 0;
+```
+
+This ensures that the child's scheduling statistics start from zero while maintaining its parent's ticket allocation.
+
+### 3. settickets() System Call
+
+A new system call was introduced to allow user programs to modify their ticket allocation.
+
+```c
+int settickets(int n);
+```
+
+The function accepts a positive integer representing the requested number of tickets.
+
+For example:
+
+```c
+settickets(10);
+```
+
+The system call is integrated into xv6 through the following files:
+
+```text
+user/user.h
+    ↓
+user/usys.pl
+    ↓
+kernel/syscall.h
+    ↓
+kernel/syscall.c
+    ↓
+kernel/sysproc.c
+```
+
+This provides a way for user-space programs to communicate with the kernel and update their scheduling priority through ticket allocation.
+
+### 4. Lottery Scheduling Mechanism
+
+The scheduler begins by calculating the combined ticket count of all runnable processes.
+
+It then generates a random winning ticket:
+
+```c
+int winner = rand() % total;
+```
+
+Next, the scheduler iterates through the process table and maintains a cumulative ticket count. Once the cumulative value reaches the winning ticket, the corresponding process is selected.
+
+Before switching execution to that process, the scheduler updates its state and scheduling statistics:
+
+```c
+p->state = RUNNING;
+p->rounds++;
+```
+
+The selected process then receives CPU execution through xv6's context-switching mechanism.
+
+### 5. Monitoring Process Statistics
+
+The existing `procdump()` functionality has been modified to include ticket information and scheduling rounds.
+
+By pressing `Ctrl + P` in the xv6 shell, users can inspect the scheduling information of running processes.
+
+Example output:
+
+```text
+1 sleep  init tickets=10 rounds=37
+2 sleep  sh tickets=10 rounds=17
+4 run    test_scheduler tickets=10 rounds=121
+6 runble test_scheduler tickets=5 rounds=60
+8 runble test_scheduler tickets=2 rounds=29
+```
+
+The displayed values may change between executions because the scheduling algorithm relies on random selection. Over time, processes with larger ticket allocations should generally receive more CPU scheduling opportunities.
+
+## Testing the Scheduler
+
+A separate user program is included for evaluating the lottery scheduling behavior:
+
+```text
+user/test_scheduler.c
+```
+
+The program accepts a ticket count as an argument.
+
+Example usage inside the xv6 shell:
+
+```bash
+test_scheduler 10 &
+test_scheduler 5 &
+test_scheduler 2 &
+```
+
+After starting the processes, allow them to execute for some time and press:
+
+```text
+Ctrl + P
+```
+
+This displays the processes' ticket allocations and accumulated scheduling rounds.
+
+For the given example, the expected long-term scheduling relationship is approximately:
+
+```text
+10 : 5 : 2
+```
+
+The actual values may not match this ratio exactly because each scheduling decision is probabilistic. However, the overall scheduling distribution should gradually reflect the assigned ticket proportions.
+
+## Modified Files
+
+The following files were updated or added to implement the Lottery Scheduler:
+
+| File | Description |
+|---|---|
+| `Makefile` | Includes the scheduler test program and configures single-CPU execution. |
+| `kernel/proc.h` | Extends the process structure with ticket and round counters. |
+| `kernel/proc.c` | Handles ticket initialization, inheritance, lottery selection, and process statistics. |
+| `kernel/syscall.h` | Defines the system call number for `settickets()`. |
+| `kernel/syscall.c` | Connects the new system call to the syscall handler. |
+| `kernel/sysproc.c` | Implements the kernel-side `settickets()` functionality. |
+| `user/user.h` | Declares the system call for user programs. |
+| `user/usys.pl` | Generates the user-space system call entry. |
+| `user/test_scheduler.c` | Provides a program for testing ticket-based scheduling. |
+
+## Build and Execution
+
+### Requirements
+
+The project requires a Linux environment with the following tools:
+
+- RISC-V GNU Compiler Toolchain
+- QEMU with RISC-V support
+- GNU Make
+- Git
+
+### Compile xv6
+
+Run the following command from the project directory:
+
+```bash
+make clean
+make
+```
+
+### Start xv6
+
+```bash
+make qemu
+```
+
+For this implementation, the following configuration is used:
+
+```makefile
+CPUS := 1
+```
+
+Using a single CPU makes it easier to observe and evaluate the behavior of the lottery scheduling algorithm.
+
+### Run the Scheduler Test
+
+Inside the xv6 shell, execute:
+
+```bash
+test_scheduler 10 &
+test_scheduler 5 &
+test_scheduler 2 &
+```
+
+Allow the processes to run and press `Ctrl + P` to view their scheduling statistics.
+
+The process with 10 tickets should generally accumulate more scheduling rounds than the process with 5 tickets, while the process with 2 tickets should receive fewer scheduling opportunities.
+
+## Repository Structure
+
+```text
+xv6-lottery-scheduler/
+│
+├── kernel/
+│   ├── proc.c
+│   ├── proc.h
+│   ├── syscall.c
+│   ├── syscall.h
+│   └── sysproc.c
+│
+├── user/
+│   ├── test_scheduler.c
+│   ├── user.h
+│   └── usys.pl
+│
+├── Makefile
+├── LICENSE
+└── README.md
+```
+
+## Concepts and Learning Outcomes
+
+This project demonstrates several important operating system concepts:
+
+- CPU scheduling algorithms and process selection.
+- Proportional-share resource allocation.
+- Process creation and lifecycle management.
+- Process state management and context switching.
+- Kernel-level synchronization and process locks.
+- System call development and integration.
+- Communication between user space and kernel space.
+- Inheritance of process attributes through `fork()`.
+- Pseudo-random number generation.
+- Testing and evaluating scheduling algorithms.
+
+## About xv6
+
+xv6 is a teaching operating system developed as a modern reimplementation of Unix Version 6. It follows the design principles of the original Unix system while supporting the RISC-V architecture.
+
+It is primarily used in MIT's Operating System Engineering course to help students understand operating system design and implementation.
+
+**Official Resources:**
+
+- xv6 RISC-V: https://github.com/mit-pdos/xv6-riscv
+- MIT 6.1810: https://pdos.csail.mit.edu/6.1810/
+
+The original xv6 source code, documentation, acknowledgements, and licensing remain attributed to their respective authors and contributors.
+
+## Acknowledgements
+
+Special thanks to the MIT PDOS group and the contributors responsible for developing and maintaining xv6.
+
+The xv6 operating system is based on the ideas of Unix Version 6 and John Lions's *Commentary on UNIX 6th Edition*.
+
+This repository contains additional modifications that implement a ticket-based Lottery Scheduling mechanism for the xv6 RISC-V environment.
+
+## Author
+
+**Tamal Deb Nath**
+
+GitHub: [TamalNath963](https://github.com/TamalNath963)
+
+Project Repository: [xv6-lottery-scheduler](https://github.com/TamalNath963/xv6-lottery-scheduler)
+
+## License
+
+This project is derived from the original xv6 RISC-V source code and retains its original LICENSE file.
+
+The original copyright notices, licensing terms, and attributions must remain preserved.
+
+This implementation is developed for educational purposes to explore CPU scheduling, proportional resource allocation, process management, and system call integration in xv6 RISC-V.
